@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:16-alpine
+    env_file:
+      - .env.prod
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - ecommerce_net
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.prod
+    env_file:
+      - .env.prod
+    ports:
+      - "5000:5000"
+    depends_on:
+      - db
+    networks:
+      - ecommerce_net
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+
+networks:
+  ecommerce_net:
+    driver: bridge
