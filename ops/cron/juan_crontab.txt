@@ -1,0 +1,1 @@
+0 3 * * * /home/juan/backup_acequia_db.sh >> /var/log/acequia_backup.log 2>&1

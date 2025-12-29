@@ -1,0 +1,10 @@
+DATE: 2025-12-29T21:28:45+00:00
+OS: Ubuntu 24.04.3 LTS
+DOCKER: Docker version 29.1.3, build f52814d
+COMPOSE: Docker Compose version v5.0.0
+IMAGES:
+acequia-frontend:latest  cc3f3926ae22
+acequia-backend:latest  cfc40764d22e
+nginx:alpine  8491795299c8
+acequia-app:latest  433f667f899c
+postgres:16-alpine  a5074487380d
