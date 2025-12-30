@@ -1,12 +1,24 @@
-FROM node:20-alpine
-
+# Build stage
+FROM node:20-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm install || npm install --legacy-peer-deps
+RUN npm ci || npm install --legacy-peer-deps
 
 COPY . .
 
-EXPOSE 5173
+# Vite expone variables VITE_* en build-time
+ARG VITE_API_URL=/api
+ENV VITE_API_URL=$VITE_API_URL
 
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
+RUN npm run build
+
+# Runtime stage
+FROM nginx:alpine
+# SPA config
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+# Static build
+COPY --from=build /app/dist /usr/share/nginx/html
+
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
