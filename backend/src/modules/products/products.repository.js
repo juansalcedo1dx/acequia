@@ -1,80 +1,95 @@
-// src/modules/products/products.repository.js
-const db = require('../../config/db');
+const { prisma } = require('../../db');
+
+const productSelect = {
+  id: true,
+  name: true,
+  slug: true,
+  description: true,
+  price: true,
+  stock: true,
+  imageUrl: true,
+  isActive: true,
+  createdAt: true,
+  updatedAt: true,
+};
 
 async function findAll({ limit = 20, offset = 0 }) {
-  const query = `
-    SELECT id, name, slug, description, price, stock, image_url, is_active, created_at, updated_at
-    FROM products
-    WHERE is_active = TRUE
-    ORDER BY created_at DESC
-    LIMIT $1 OFFSET $2
-  `;
-  const values = [limit, offset];
-  const result = await db.query(query, values);
-  return result.rows;
+  return prisma.product.findMany({
+    where: { isActive: true },
+    orderBy: { createdAt: 'desc' },
+    take: Number(limit),
+    skip: Number(offset),
+    select: productSelect,
+  });
 }
 
 async function countAll() {
-  const query = 'SELECT COUNT(*)::int AS total FROM products WHERE is_active = TRUE';
-  const result = await db.query(query);
-  return result.rows[0].total;
+  return prisma.product.count({
+    where: { isActive: true },
+  });
 }
 
 async function findById(id) {
-  const query = `
-    SELECT id, name, slug, description, price, stock, image_url, is_active, created_at, updated_at
-    FROM products
-    WHERE id = $1 AND is_active = TRUE
-  `;
-  const values = [id];
-  const result = await db.query(query, values);
-  return result.rows[0] || null;
+  return prisma.product.findFirst({
+    where: { id, isActive: true },
+    select: productSelect,
+  });
 }
 
 async function createProduct({ name, slug, description, price, stock, imageUrl }) {
-  const query = `
-    INSERT INTO products (name, slug, description, price, stock, image_url)
-    VALUES ($1, $2, $3, $4, $5, $6)
-    RETURNING id, name, slug, description, price, stock, image_url, is_active, created_at, updated_at
-  `;
-  const values = [name, slug, description, price, stock, imageUrl];
-  const result = await db.query(query, values);
-  return result.rows[0];
+  return prisma.product.create({
+    data: {
+      name,
+      slug,
+      description: description ?? null,
+      price,
+      stock: stock ?? 0,
+      imageUrl: imageUrl ?? null,
+      // isActive por default true (schema)
+    },
+    select: productSelect,
+  });
 }
 
-// 🔹 actualizar un producto
+// actualizar un producto
 async function updateProduct(id, { name, slug, description, price, stock, imageUrl, isActive }) {
-  const query = `
-    UPDATE products
-    SET
-      name = COALESCE($2, name),
-      slug = COALESCE($3, slug),
-      description = COALESCE($4, description),
-      price = COALESCE($5, price),
-      stock = COALESCE($6, stock),
-      image_url = COALESCE($7, image_url),
-      is_active = COALESCE($8, is_active),
-      updated_at = NOW()
-    WHERE id = $1
-    RETURNING id, name, slug, description, price, stock, image_url, is_active, created_at, updated_at
-  `;
+  // Prisma ya maneja updatedAt si agregas @updatedAt en schema (lo haremos después si quieres).
+  // Por ahora, actualiza solo lo que venga definido.
+  const data = {};
+  if (name !== undefined) data.name = name;
+  if (slug !== undefined) data.slug = slug;
+  if (description !== undefined) data.description = description;
+  if (price !== undefined) data.price = price;
+  if (stock !== undefined) data.stock = stock;
+  if (imageUrl !== undefined) data.imageUrl = imageUrl;
+  if (isActive !== undefined) data.isActive = isActive;
 
-  const values = [id, name, slug, description, price, stock, imageUrl, isActive];
-  const result = await db.query(query, values);
-  return result.rows[0] || null;
+  try {
+    return await prisma.product.update({
+      where: { id },
+      data,
+      select: productSelect,
+    });
+  } catch (e) {
+    // Si no existe, mantiene tu comportamiento de "null"
+    if (e && e.code === 'P2025') return null;
+    throw e;
+  }
 }
 
-// 🔹 borrado lógico: marcar is_active = FALSE
+// borrado lógico: marcar is_active = FALSE
 async function softDeleteProduct(id) {
-  const query = `
-    UPDATE products
-    SET is_active = FALSE, updated_at = NOW()
-    WHERE id = $1
-    RETURNING id
-  `;
-  const values = [id];
-  const result = await db.query(query, values);
-  return result.rows[0] || null;
+  try {
+    const result = await prisma.product.update({
+      where: { id },
+      data: { isActive: false },
+      select: { id: true },
+    });
+    return result;
+  } catch (e) {
+    if (e && e.code === 'P2025') return null;
+    throw e;
+  }
 }
 
 module.exports = {

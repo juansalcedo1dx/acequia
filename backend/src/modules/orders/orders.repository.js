@@ -1,92 +1,92 @@
-// src/modules/orders/orders.repository.js
-const db = require('../../config/db');
+const { prisma } = require('../../db');
+
+const orderSelect = {
+  id: true,
+  userId: true,
+  totalAmount: true,
+  status: true,
+  createdAt: true,
+  updatedAt: true,
+};
+
+const orderItemSelect = {
+  id: true,
+  orderId: true,
+  productId: true,
+  quantity: true,
+  unitPrice: true,
+  subtotal: true,
+  createdAt: true,
+};
 
 async function createOrder({ userId, totalAmount, status = 'pending' }) {
-  const query = `
-    INSERT INTO orders (user_id, total_amount, status)
-    VALUES ($1, $2, $3)
-    RETURNING id, user_id, total_amount, status, created_at, updated_at
-  `;
-  const values = [userId, totalAmount, status];
-  const result = await db.query(query, values);
-  return result.rows[0];
+  return prisma.order.create({
+    data: {
+      userId,
+      totalAmount,
+      status,
+    },
+    select: orderSelect,
+  });
 }
 
 async function createOrderItems(orderId, items) {
-  const query = `
-    INSERT INTO order_items (order_id, product_id, quantity, unit_price, subtotal)
-    VALUES ($1, $2, $3, $4, $5)
-    RETURNING id, order_id, product_id, quantity, unit_price, subtotal
-  `;
-
+  // Mantiene semántica: devuelve array de items creados.
+  // (Prisma createMany no devuelve registros, por eso hacemos create en loop.)
   const createdItems = [];
-
   for (const item of items) {
-    const values = [
-      orderId,
-      item.productId,
-      item.quantity,
-      item.unitPrice,
-      item.subtotal,
-    ];
-    const result = await db.query(query, values);
-    createdItems.push(result.rows[0]);
+    const created = await prisma.orderItem.create({
+      data: {
+        orderId,
+        productId: item.productId,
+        quantity: item.quantity,
+        unitPrice: item.unitPrice,
+        subtotal: item.subtotal,
+      },
+      select: orderItemSelect,
+    });
+    createdItems.push(created);
   }
-
   return createdItems;
 }
 
 async function getOrderById(id) {
-  const orderQuery = `
-    SELECT id, user_id, total_amount, status, created_at, updated_at
-    FROM orders
-    WHERE id = $1
-  `;
-  const itemsQuery = `
-    SELECT id, order_id, product_id, quantity, unit_price, subtotal
-    FROM order_items
-    WHERE order_id = $1
-  `;
-  const values = [id];
+  const order = await prisma.order.findUnique({
+    where: { id },
+    select: {
+      ...orderSelect,
+      items: {
+        select: orderItemSelect,
+      },
+    },
+  });
 
-  const [orderResult, itemsResult] = await Promise.all([
-    db.query(orderQuery, values),
-    db.query(itemsQuery, values),
-  ]);
+  if (!order) return null;
 
-  if (orderResult.rows.length === 0) return null;
-
+  // Mantener estructura similar a tu retorno anterior
   return {
-    ...orderResult.rows[0],
-    items: itemsResult.rows,
+    ...order,
+    items: order.items,
   };
 }
 
-// 🔹 NUEVO: obtener todos los pedidos de un usuario (sin items)
+// obtener todos los pedidos de un usuario (sin items)
 async function getOrdersByUser(userId) {
-  const query = `
-    SELECT id, user_id, total_amount, status, created_at, updated_at
-    FROM orders
-    WHERE user_id = $1
-    ORDER BY created_at DESC
-  `;
-  const values = [userId];
-  const result = await db.query(query, values);
-  return result.rows;
+  return prisma.order.findMany({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+    select: orderSelect,
+  });
 }
 
-// 🔹 NUEVO: obtener items por conjunto de pedidos
+// obtener items por conjunto de pedidos
 async function getItemsByOrderIds(orderIds) {
   if (!orderIds || orderIds.length === 0) return [];
 
-  const placeholders = orderIds.map((_, idx) => `$${idx + 1}`).join(', ');
-  const query = `
-    SELECT id, order_id, product_id, quantity, unit_price, subtotal
-    FROM order_items
-    WHERE order_id IN (${placeholders})
-  `;
-  const result = await db.query(query, orderIds);
-  return result.rows;
+  return prisma.orderItem.findMany({
+    where: { orderId: { in: orderIds } },
+    select: orderItemSelect,
+  });
 }
 
 module.exports = {

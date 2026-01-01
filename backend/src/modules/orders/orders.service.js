@@ -1,5 +1,4 @@
-// src/modules/orders/orders.service.js
-const db = require('../../config/db');
+const { prisma } = require('../../db');
 const ordersRepository = require('./orders.repository');
 
 function createError(message, status) {
@@ -12,8 +11,8 @@ function createError(message, status) {
  * payload esperado:
  * {
  *   items: [
- *     { productId: 1, quantity: 2 },
- *     { productId: 3, quantity: 1 }
+ *     { productId: "uuid", quantity: 2 },
+ *     { productId: "uuid", quantity: 1 }
  *   ]
  * }
  */
@@ -24,14 +23,13 @@ async function createOrderForUser(userId, payload) {
 
   const productIds = payload.items.map((it) => it.productId);
 
-  const placeholders = productIds.map((_, idx) => `$${idx + 1}`).join(', ');
-  const query = `
-    SELECT id, name, price, stock
-    FROM products
-    WHERE id IN (${placeholders}) AND is_active = TRUE
-  `;
-  const result = await db.query(query, productIds);
-  const productsMap = new Map(result.rows.map((p) => [p.id, p]));
+  // Leer productos activos (sin SQL)
+  const products = await prisma.product.findMany({
+    where: { id: { in: productIds }, isActive: true },
+    select: { id: true, name: true, price: true, stock: true },
+  });
+
+  const productsMap = new Map(products.map((p) => [p.id, p]));
 
   const orderItems = [];
   let totalAmount = 0;
@@ -53,65 +51,79 @@ async function createOrderForUser(userId, payload) {
       );
     }
 
-    const unitPrice = Number(product.price);
-    const subtotal = unitPrice * quantity;
+    // price es Decimal en Prisma; Number() funciona si no hay valores enormes
+    const unitPrice = product.price;
+    const unitPriceNum = Number(unitPrice);
+    const subtotalNum = unitPriceNum * quantity;
 
-    totalAmount += subtotal;
+    totalAmount += subtotalNum;
 
     orderItems.push({
       productId: product.id,
       quantity,
-      unitPrice,
-      subtotal,
+      unitPrice,              // Decimal
+      subtotal: subtotalNum,   // se convierte a Decimal en create
     });
   }
 
-  const client = await db.pool.connect();
-  try {
-    await client.query('BEGIN');
-
-    const order = await ordersRepository.createOrder({
-      userId,
-      totalAmount,
-      status: 'pending',
+  // Transacción real: order + items + stock
+  const result = await prisma.$transaction(async (trx) => {
+    // Crear order
+    const order = await trx.order.create({
+      data: {
+        userId,
+        totalAmount,
+        status: 'pending',
+      },
+      select: {
+        id: true,
+        userId: true,
+        totalAmount: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     });
 
     const itemsWithOrder = [];
-    const insertItemQuery = `
-      INSERT INTO order_items (order_id, product_id, quantity, unit_price, subtotal)
-      VALUES ($1, $2, $3, $4, $5)
-      RETURNING id, order_id, product_id, quantity, unit_price, subtotal
-    `;
 
     for (const item of orderItems) {
-      const values = [
-        order.id,
-        item.productId,
-        item.quantity,
-        item.unitPrice,
-        item.subtotal,
-      ];
-      const res = await client.query(insertItemQuery, values);
-      itemsWithOrder.push(res.rows[0]);
+      // Crear item
+      const createdItem = await trx.orderItem.create({
+        data: {
+          orderId: order.id,
+          productId: item.productId,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          subtotal: item.subtotal,
+        },
+        select: {
+          id: true,
+          orderId: true,
+          productId: true,
+          quantity: true,
+          unitPrice: true,
+          subtotal: true,
+          createdAt: true,
+        },
+      });
 
-      await client.query(
-        'UPDATE products SET stock = stock - $1 WHERE id = $2',
-        [item.quantity, item.productId]
-      );
+      itemsWithOrder.push(createdItem);
+
+      // Decrementar stock (misma transacción)
+      await trx.product.update({
+        where: { id: item.productId },
+        data: { stock: { decrement: item.quantity } },
+      });
     }
-
-    await client.query('COMMIT');
 
     return {
       ...order,
       items: itemsWithOrder,
     };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
+
+  return result;
 }
 
 async function getOrder(id) {
@@ -122,22 +134,20 @@ async function getOrder(id) {
   return order;
 }
 
-// 🔹 NUEVO: listar pedidos del usuario logueado
+// listar pedidos del usuario logueado
 async function getOrdersForUser(userId) {
   const orders = await ordersRepository.getOrdersByUser(userId);
-  if (orders.length === 0) {
-    return [];
-  }
+  if (orders.length === 0) return [];
 
   const orderIds = orders.map((o) => o.id);
   const items = await ordersRepository.getItemsByOrderIds(orderIds);
 
   const itemsByOrder = new Map();
   for (const item of items) {
-    if (!itemsByOrder.has(item.order_id)) {
-      itemsByOrder.set(item.order_id, []);
+    if (!itemsByOrder.has(item.orderId)) {
+      itemsByOrder.set(item.orderId, []);
     }
-    itemsByOrder.get(item.order_id).push(item);
+    itemsByOrder.get(item.orderId).push(item);
   }
 
   return orders.map((order) => ({
